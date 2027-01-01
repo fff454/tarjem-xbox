@@ -36,22 +36,22 @@ jobs:
         run: gradle assembleDebug --stacktrace --no-daemon
 
       - name: Prepare APK file
-        run: cp app/build/outputs/apk/debug/app-debug.apk tarjem-xbox-v1.0.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk tarjem-xbox-v1.0.1.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: tarjem-xbox-debug-apk
-          path: tarjem-xbox-v1.0.0.apk
+          path: tarjem-xbox-v1.0.1.apk
           retention-days: 30
 
       - name: Publish APK to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view v1.0.0 >/dev/null 2>&1 && \
-            gh release upload v1.0.0 tarjem-xbox-v1.0.0.apk --clobber || \
-            gh release create v1.0.0 tarjem-xbox-v1.0.0.apk \
-              --title "ترجم Xbox v1.0.0" \
-              --notes "نسخة Android APK جاهزة للتثبيت المباشر — ترجمة ألعاب Xbox Remote Play للعربية عبر مترجم قوقل." \
+          gh release view v1.0.1 >/dev/null 2>&1 && \
+            gh release upload v1.0.1 tarjem-xbox-v1.0.1.apk --clobber || \
+            gh release create v1.0.1 tarjem-xbox-v1.0.1.apk \
+              --title "ترجم Xbox v1.0.1" \
+              --notes "إصلاح خطأ تسجيل الدخول Microsoft OAuth2 + تحديث أيقونة التطبيق إلى حرف (ع) بالأبيض على خلفية خضراء." \
               --latest

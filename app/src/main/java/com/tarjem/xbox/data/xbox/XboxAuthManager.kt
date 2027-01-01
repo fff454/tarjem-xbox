@@ -43,10 +43,10 @@ class XboxAuthManager(
 
     fun buildAuthorizeUrl(): String = Uri.parse(MSA_AUTHORIZE_URL)
         .buildUpon()
-        .appendQueryParameter("client_id", XBOX_CLIENT_ID)
+        .appendQueryParameter("client_id", XBOX_LIVE_CLIENT_ID)
         .appendQueryParameter("response_type", "code")
         .appendQueryParameter("approval_prompt", "auto")
-        .appendQueryParameter("scope", OAUTH_SCOPE)
+        .appendQueryParameter("scope", XBOX_LIVE_SCOPE)
         .appendQueryParameter("redirect_uri", OAUTH_REDIRECT_URI)
         .build()
         .toString()
@@ -64,14 +64,14 @@ class XboxAuthManager(
         runCatching {
             val form = FormBody.Builder()
                 .add("grant_type", "authorization_code")
-                .add("client_id", XBOX_CLIENT_ID)
+                .add("client_id", XBOX_LIVE_CLIENT_ID)
                 .add("code", authCode)
-                .add("scope", OAUTH_SCOPE)
+                .add("scope", XBOX_LIVE_SCOPE)
                 .add("redirect_uri", OAUTH_REDIRECT_URI)
                 .build()
 
-            val (accessToken, refreshToken, expiresIn) = requestMsaToken(form)
-            exchangeMsaForXHomeTokens(accessToken, refreshToken, expiresIn)
+            val (accessToken, refreshToken, expiresIn) = requestMsaToken(MSA_LIVE_TOKEN_URL, form)
+            exchangeMsaForXHomeTokens(accessToken, refreshToken, expiresIn, rpsPrefix = "t=")
         }
     }
 
@@ -81,8 +81,8 @@ class XboxAuthManager(
     suspend fun startDeviceCodeLogin(): Result<DeviceCodeResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val form = FormBody.Builder()
-                .add("client_id", XBOX_CLIENT_ID)
-                .add("scope", OAUTH_SCOPE)
+                .add("client_id", XBOX_DEVICE_CLIENT_ID)
+                .add("scope", DEVICE_OAUTH_SCOPE)
                 .build()
             val req = Request.Builder()
                 .url(MSA_DEVICE_CODE_URL)
@@ -110,7 +110,7 @@ class XboxAuthManager(
                 while (System.currentTimeMillis() < deadlineMs) {
                     val form = FormBody.Builder()
                         .add("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
-                        .add("client_id", XBOX_CLIENT_ID)
+                        .add("client_id", XBOX_DEVICE_CLIENT_ID)
                         .add("device_code", device.deviceCode)
                         .build()
 
@@ -138,7 +138,8 @@ class XboxAuthManager(
                         return@runCatching exchangeMsaForXHomeTokens(
                             result.first,
                             result.second,
-                            result.third
+                            result.third,
+                            rpsPrefix = "d="
                         )
                     }
                     delay(intervalMs)
@@ -158,14 +159,19 @@ class XboxAuthManager(
         }
 
         runCatching {
-            val form = FormBody.Builder()
+            val liveForm = FormBody.Builder()
                 .add("grant_type", "refresh_token")
-                .add("client_id", XBOX_CLIENT_ID)
+                .add("client_id", XBOX_LIVE_CLIENT_ID)
                 .add("refresh_token", tokens.msaRefreshToken)
-                .add("scope", OAUTH_SCOPE)
+                .add("scope", XBOX_LIVE_SCOPE)
                 .build()
-            val (accessToken, refreshToken, expiresIn) = requestMsaToken(form)
-            exchangeMsaForXHomeTokens(accessToken, refreshToken.ifBlank { tokens.msaRefreshToken }, expiresIn)
+            val (accessToken, refreshToken, expiresIn) = requestMsaToken(MSA_LIVE_TOKEN_URL, liveForm)
+            exchangeMsaForXHomeTokens(
+                accessToken,
+                refreshToken.ifBlank { tokens.msaRefreshToken },
+                expiresIn,
+                rpsPrefix = "t="
+            )
         }
     }
 
@@ -174,9 +180,9 @@ class XboxAuthManager(
         tokenStore.clear()
     }
 
-    private fun requestMsaToken(form: FormBody): Triple<String, String, Int> {
+    private fun requestMsaToken(url: String, form: FormBody): Triple<String, String, Int> {
         val req = Request.Builder()
-            .url(MSA_TOKEN_URL)
+            .url(url)
             .post(form)
             .build()
         httpClient.newCall(req).execute().use { resp ->
@@ -196,7 +202,8 @@ class XboxAuthManager(
     private fun exchangeMsaForXHomeTokens(
         msaAccessToken: String,
         msaRefreshToken: String,
-        msaExpiresIn: Int
+        msaExpiresIn: Int,
+        rpsPrefix: String = "t="
     ): XboxTokens {
         val nowSec = System.currentTimeMillis() / 1000L
 
@@ -207,7 +214,7 @@ class XboxAuthManager(
             putJsonObject("Properties") {
                 put("AuthMethod", "RPS")
                 put("SiteName", "user.auth.xboxlive.com")
-                put("RpsTicket", "d=$msaAccessToken")
+                put("RpsTicket", "$rpsPrefix$msaAccessToken")
             }
         }
         val (userToken, userHash) = postJson(XBL_USER_AUTH_URL, xblPayload).let { obj ->
@@ -315,13 +322,20 @@ class XboxAuthManager(
     }
 
     companion object {
-        // Public OAuth2 client ID used by open-source Xbox Remote Play clients (e.g. Greenlight)
-        const val XBOX_CLIENT_ID = "1f907974-e22b-4810-a9de-d9647380c97e"
-        const val OAUTH_SCOPE = "Xboxlive.signin Xboxlive.offline_access"
+        // Xbox App Live OAuth2 client ID (works directly with login.live.com/oauth20_authorize.srf)
+        const val XBOX_LIVE_CLIENT_ID = "000000004c12ae6f"
+        const val XBOX_LIVE_SCOPE = "service::user.auth.xboxlive.com::MBI_SSL"
+
+        // Device-code OAuth2 client ID (for login.microsoftonline.com devicecode flow)
+        const val XBOX_DEVICE_CLIENT_ID = "1f907974-e22b-4810-a9de-d9647380c97e"
+        const val DEVICE_OAUTH_SCOPE = "xboxlive.signin openid profile offline_access"
+
         const val OAUTH_REDIRECT_URI = "https://login.live.com/oauth20_desktop.srf"
 
         private const val MSA_AUTHORIZE_URL =
             "https://login.live.com/oauth20_authorize.srf"
+        private const val MSA_LIVE_TOKEN_URL =
+            "https://login.live.com/oauth20_token.srf"
         private const val MSA_TOKEN_URL =
             "https://login.microsoftonline.com/consumers/oauth2/v2.0/token"
         private const val MSA_DEVICE_CODE_URL =
