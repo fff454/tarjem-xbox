@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ترجم Xbox — شاشة العرض للتلفزيون</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      color: #ffffff;
+      font-family: "Tajawal", "Cairo", "Noto Sans Arabic", system-ui, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    #status-bar {
+      position: fixed;
+      top: 16px;
+      right: 18px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      background: rgba(15, 23, 28, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 14px;
+      transition: opacity 0.4s ease;
+      z-index: 20;
+    }
+    #status-bar.hidden { opacity: 0; pointer-events: none; }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #ef4444;
+    }
+    .dot.connected { background: #22c55e; box-shadow: 0 0 10px #22c55e; }
+
+    #quest-box {
+      position: fixed;
+      top: 24px;
+      left: 24px;
+      max-width: 34vw;
+      padding: 12px 18px;
+      border-radius: 14px;
+      border-right: 4px solid #38bdf8;
+      background: rgba(0, 0, 0, 0.72);
+      font-size: 20px;
+      line-height: 1.5;
+      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+      display: none;
+      z-index: 15;
+    }
+    #quest-label {
+      font-size: 12px;
+      color: #38bdf8;
+      margin-bottom: 4px;
+      font-weight: 700;
+    }
+
+    #subtitle-container {
+      position: fixed;
+      left: 5vw;
+      right: 5vw;
+      bottom: 8vh;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #subtitle-box {
+      max-width: 90vw;
+      padding: 14px 28px;
+      border-radius: 16px;
+      text-align: center;
+      background: rgba(0, 0, 0, 0.72);
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    #subtitle-box.empty { opacity: 0; }
+
+    #arabic-text {
+      font-size: 38px;
+      font-weight: 700;
+      line-height: 1.55;
+      color: #ffffff;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.95);
+    }
+
+    #english-text {
+      margin-top: 6px;
+      font-size: 18px;
+      direction: ltr;
+      color: rgba(255, 255, 255, 0.76);
+      display: none;
+    }
+
+    #hint {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      color: rgba(255, 255, 255, 0.65);
+      font-size: 20px;
+      transition: opacity 0.4s ease;
+    }
+    #hint.hidden { opacity: 0; pointer-events: none; }
+    #hint button {
+      margin-top: 12px;
+      padding: 10px 22px;
+      border-radius: 10px;
+      border: 1px solid rgba(255,255,255,0.25);
+      background: #107C10;
+      color: #fff;
+      font-size: 16px;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="status-bar">
+    <span class="dot" id="dot"></span>
+    <span id="status-text">جارٍ الاتصال بالهاتف…</span>
+  </div>
+
+  <div id="hint">
+    <div style="font-size: 28px; color: #fff; font-weight: 700;">ترجم Xbox</div>
+    <div>بانتظار بدء الترجمة من تطبيق الهاتف على نفس شبكة الواي فاي</div>
+    <button onclick="document.documentElement.requestFullscreen && document.documentElement.requestFullscreen()">ملء الشاشة</button>
+  </div>
+
+  <div id="quest-box">
+    <div id="quest-label">المهمة / تلميح</div>
+    <div id="quest-arabic"></div>
+  </div>
+
+  <div id="subtitle-container">
+    <div id="subtitle-box" class="empty">
+      <div id="arabic-text"></div>
+      <div id="english-text"></div>
+    </div>
+  </div>
+
+  <script>
+    const dot = document.getElementById('dot');
+    const statusText = document.getElementById('status-text');
+    const statusBar = document.getElementById('status-bar');
+    const hint = document.getElementById('hint');
+    const subContainer = document.getElementById('subtitle-container');
+    const subBox = document.getElementById('subtitle-box');
+    const arText = document.getElementById('arabic-text');
+    const enText = document.getElementById('english-text');
+    const questBox = document.getElementById('quest-box');
+    const questArabic = document.getElementById('quest-arabic');
+
+    function hexToRgba(hex, alpha) {
+      const clean = (hex || '#000000').replace('#', '');
+      const n = parseInt(clean.length === 3
+        ? clean.split('').map(c => c + c).join('')
+        : clean, 16);
+      const r = (n >> 16) & 255;
+      const g = (n >> 8) & 255;
+      const b = n & 255;
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+
+    function applyPayload(p) {
+      if (!p) return;
+      const fontScale = Math.max(18, Math.round((p.fontSizeSp || 22) * 1.65));
+      arText.style.fontSize = fontScale + 'px';
+      arText.style.color = p.textColorHex || '#FFFFFF';
+      subBox.style.background = hexToRgba(p.backgroundColorHex || '#000000', p.backgroundOpacity ?? 0.72);
+      subContainer.style.bottom = Math.round((p.subtitleBottomPercent ?? 0.08) * 100) + 'vh';
+
+      if (p.arabic && p.arabic.trim().length > 0) {
+        arText.textContent = p.arabic;
+        subBox.classList.remove('empty');
+        hint.classList.add('hidden');
+      } else if (p.type === 'clear') {
+        subBox.classList.add('empty');
+      }
+
+      if (p.showEnglishOriginal && p.english) {
+        enText.textContent = p.english;
+        enText.style.display = 'block';
+      } else {
+        enText.style.display = 'none';
+      }
+
+      if (p.showQuestBox && p.questArabic && p.questArabic.trim().length > 0) {
+        questArabic.textContent = p.questArabic;
+        questBox.style.background = hexToRgba(p.backgroundColorHex || '#000000', p.backgroundOpacity ?? 0.72);
+        questBox.style.display = 'block';
+      } else {
+        questBox.style.display = 'none';
+      }
+    }
+
+    let hideStatusTimer = null;
+    function connect() {
+      const protocol = location.protocol === 'https:' ? 'wss://' : 'ws://';
+      const ws = new WebSocket(protocol + location.host + '/ws');
+
+      ws.onopen = () => {
+        dot.classList.add('connected');
+        statusText.textContent = 'متصل بالهاتف';
+        clearTimeout(hideStatusTimer);
+        hideStatusTimer = setTimeout(() => statusBar.classList.add('hidden'), 3500);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          applyPayload(JSON.parse(event.data));
+        } catch (e) {
+          console.error('Bad WS payload', e);
+        }
+      };
+
+      ws.onclose = () => {
+        dot.classList.remove('connected');
+        statusText.textContent = 'انقطع الاتصال… جارٍ المحاولة';
+        statusBar.classList.remove('hidden');
+        setTimeout(connect, 2000);
+      };
+
+      ws.onerror = () => ws.close();
+    }
+
+    connect();
+  </script>
+</body>
+</html>

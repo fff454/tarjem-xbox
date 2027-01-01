@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ترجم Xbox</string>
+    <string name="notif_channel_name">جلسة الترجمة الفورية</string>
+    <string name="notif_channel_desc">إشعار تشغيل اللعب عن بُعد والترجمة العربية الفورية</string>
+    <string name="notif_title">ترجم Xbox نشط</string>
+    <string name="notif_running">جارٍ قراءة وترجمة اللعبة مباشرةً…</string>
+    <string name="notif_paused">الترجمة متوقفة مؤقتاً</string>
+    <string name="notif_stop">إيقاف</string>
+    <string name="notif_pause">إيقاف مؤقت</string>
+    <string name="notif_resume">استئناف</string>
+</resources>
