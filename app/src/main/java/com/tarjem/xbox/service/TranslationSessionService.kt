@@ -6,13 +6,16 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.tarjem.xbox.MainActivity
 import com.tarjem.xbox.R
 import com.tarjem.xbox.TarjemApplication
+import com.tarjem.xbox.data.TranslatedBlockPayload
 import com.tarjem.xbox.data.settings.AppSettings
 import com.tarjem.xbox.data.xbox.XboxConsole
 import kotlinx.coroutines.CoroutineScope
@@ -25,18 +28,20 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Foreground Service orchestrating the full real-time pipeline (just like Sard):
- *   Xbox Remote Play (WebRTC frames)
- *     → On-device ML Kit OCR (Subtitle Region + optional Quest Region)
- *     → Duplicate/Similarity Filter
- *     → Google Translate (EN → AR, free or Cloud API v2)
- *     → Floating Overlay above screen + Local TV WebSocket Server simultaneously!
+ * Foreground Service orchestrating:
+ *  - WakeLock & WifiLock so Android doesn't throttle or disconnect Xbox Remote Play.
+ *  - Block-by-block OCR + original text/background color sampling.
+ *  - Google Translate (EN → AR) with cache.
+ *  - Simultaneous Floating Overlay + In-place Stream Preview + Local TV WebSocket Server.
  */
 class TranslationSessionService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var overlayController: FloatingOverlayController
     private val isProcessingFrame = AtomicBoolean(false)
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     @Volatile
     private var latestSettings = AppSettings()
@@ -89,6 +94,7 @@ class TranslationSessionService : Service() {
                 val deviceName = intent.getStringExtra(EXTRA_DEVICE_NAME).orEmpty().ifBlank { "Xbox" }
                 val consoleType = intent.getStringExtra(EXTRA_CONSOLE_TYPE).orEmpty().ifBlank { "Xbox" }
                 startForeground(NOTIF_ID, buildNotification(paused = false))
+                acquireLocks()
                 startSession(XboxConsole(serverId = serverId, deviceName = deviceName, consoleType = consoleType))
             }
             ACTION_START_TV_ONLY -> {
@@ -100,6 +106,31 @@ class TranslationSessionService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    private fun acquireLocks() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (wakeLock == null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TarjemXbox::StreamWakeLock")
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(4 * 60 * 60 * 1000L) // up to 4 hours
+            }
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            if (wifiLock == null) {
+                @Suppress("DEPRECATION")
+                wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TarjemXbox::WifiLock")
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
     }
 
     private fun startSession(console: XboxConsole) {
@@ -137,29 +168,58 @@ class TranslationSessionService : Service() {
 
         serviceScope.launch {
             try {
-                // 1) Primary Subtitle Region OCR
-                val subtitleEn = container.ocrEngine.recognizeRegion(frame, settings.subtitleRegion)
-                if (container.changeDetector.shouldTranslateSubtitle(subtitleEn)) {
-                    val translated = container.translateService.translateEnToAr(
-                        text = subtitleEn,
-                        mode = settings.translateMode,
-                        cloudApiKey = settings.cloudApiKey
-                    ).getOrNull()
+                // 1) Block-by-block OCR + automatic color sampling
+                val subBlocks = container.ocrEngine.recognizeRegionBlocks(frame, settings.subtitleRegion)
+                val joinedEnglish = subBlocks.joinToString(" ") { it.text }.trim()
 
-                    if (!translated.isNullOrBlank()) {
+                if (container.changeDetector.shouldTranslateSubtitle(joinedEnglish)) {
+                    val translatedBlocks = ArrayList<TranslatedBlockPayload>(subBlocks.size)
+                    for (blk in subBlocks) {
+                        val ar = container.translateService.translateEnToAr(
+                            text = blk.text,
+                            mode = settings.translateMode,
+                            cloudApiKey = settings.cloudApiKey
+                        ).getOrNull().orEmpty()
+                        if (ar.isNotBlank()) {
+                            translatedBlocks.add(
+                                TranslatedBlockPayload(
+                                    left = blk.left,
+                                    top = blk.top,
+                                    right = blk.right,
+                                    bottom = blk.bottom,
+                                    english = blk.text,
+                                    arabic = ar,
+                                    textColorHex = blk.textColorHex,
+                                    bgColorHex = blk.bgColorHex
+                                )
+                            )
+                        }
+                    }
+
+                    if (translatedBlocks.isNotEmpty()) {
+                        val joinedArabic = translatedBlocks.joinToString(" ") { it.arabic }
                         container.updateLivePayload {
                             it.copy(
                                 type = "subtitle",
-                                english = subtitleEn,
-                                arabic = translated,
+                                english = joinedEnglish,
+                                arabic = joinedArabic,
+                                blocks = translatedBlocks,
+                                inPlaceReplaceMode = settings.inPlaceReplaceMode,
                                 timestampMs = System.currentTimeMillis()
                             )
                         }
-                        container.pushHistory("حوار", subtitleEn, translated)
+                        container.pushHistory("حوار", joinedEnglish, joinedArabic)
+                    }
+                } else if (subBlocks.isEmpty()) {
+                    // Clear old in-place blocks when no text is visible
+                    if (container.livePayload.value.blocks.isNotEmpty()) {
+                        container.updateLivePayload {
+                            it.copy(type = "clear", english = "", arabic = "", blocks = emptyList())
+                        }
                     }
                 }
 
-                // 2) Optional Secondary Quest / Hint Box OCR
+                // 2) Optional Secondary Quest / Hint Box
                 if (settings.enableQuestBox) {
                     val questEn = container.ocrEngine.recognizeRegion(frame, settings.questRegion)
                     if (container.changeDetector.shouldTranslateQuest(questEn)) {
@@ -196,8 +256,11 @@ class TranslationSessionService : Service() {
         container.webRtcManager.onFrameBitmap = null
         container.webRtcManager.disconnect()
         container.localTvServer.stop()
+        releaseLocks()
         container.setSessionState(running = false, paused = false)
-        container.updateLivePayload { it.copy(type = "clear", english = "", arabic = "", questArabic = "") }
+        container.updateLivePayload {
+            it.copy(type = "clear", english = "", arabic = "", questArabic = "", blocks = emptyList())
+        }
         overlayController.hide()
     }
 

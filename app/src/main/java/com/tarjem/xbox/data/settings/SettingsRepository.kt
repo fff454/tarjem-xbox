@@ -25,9 +25,10 @@ data class AppSettings(
     val subtitleBottomPercent: Float = 0.08f,
     val showEnglishOriginal: Boolean = false,
     val enableOverlayAboveScreen: Boolean = true,
+    val inPlaceReplaceMode: Boolean = true,
     val enableQuestBox: Boolean = false,
     val lockOverlayTouch: Boolean = false,
-    val captureIntervalMs: Int = 650,
+    val captureIntervalMs: Int = 750,
     val tvServerPort: Int = 8787,
     val translateMode: TranslationEngineMode = TranslationEngineMode.FREE_GOOGLE,
     val cloudApiKey: String = "",
@@ -47,9 +48,10 @@ class SettingsRepository(private val context: Context) {
             subtitleBottomPercent = p[KEY_BOTTOM_PCT] ?: 0.08f,
             showEnglishOriginal = p[KEY_SHOW_EN] ?: false,
             enableOverlayAboveScreen = p[KEY_OVERLAY_ENABLED] ?: true,
+            inPlaceReplaceMode = p[KEY_IN_PLACE_MODE] ?: true,
             enableQuestBox = p[KEY_QUEST_ENABLED] ?: false,
             lockOverlayTouch = p[KEY_LOCK_TOUCH] ?: false,
-            captureIntervalMs = p[KEY_CAPTURE_INTERVAL] ?: 650,
+            captureIntervalMs = p[KEY_CAPTURE_INTERVAL] ?: 750,
             tvServerPort = p[KEY_TV_PORT] ?: 8787,
             translateMode = runCatching {
                 TranslationEngineMode.valueOf(p[KEY_TRANSLATE_MODE] ?: TranslationEngineMode.FREE_GOOGLE.name)
@@ -81,9 +83,10 @@ class SettingsRepository(private val context: Context) {
                 subtitleBottomPercent = p[KEY_BOTTOM_PCT] ?: 0.08f,
                 showEnglishOriginal = p[KEY_SHOW_EN] ?: false,
                 enableOverlayAboveScreen = p[KEY_OVERLAY_ENABLED] ?: true,
+                inPlaceReplaceMode = p[KEY_IN_PLACE_MODE] ?: true,
                 enableQuestBox = p[KEY_QUEST_ENABLED] ?: false,
                 lockOverlayTouch = p[KEY_LOCK_TOUCH] ?: false,
-                captureIntervalMs = p[KEY_CAPTURE_INTERVAL] ?: 650,
+                captureIntervalMs = p[KEY_CAPTURE_INTERVAL] ?: 750,
                 tvServerPort = p[KEY_TV_PORT] ?: 8787,
                 translateMode = runCatching {
                     TranslationEngineMode.valueOf(p[KEY_TRANSLATE_MODE] ?: TranslationEngineMode.FREE_GOOGLE.name)
@@ -111,6 +114,7 @@ class SettingsRepository(private val context: Context) {
             p[KEY_BOTTOM_PCT] = next.subtitleBottomPercent
             p[KEY_SHOW_EN] = next.showEnglishOriginal
             p[KEY_OVERLAY_ENABLED] = next.enableOverlayAboveScreen
+            p[KEY_IN_PLACE_MODE] = next.inPlaceReplaceMode
             p[KEY_QUEST_ENABLED] = next.enableQuestBox
             p[KEY_LOCK_TOUCH] = next.lockOverlayTouch
             p[KEY_CAPTURE_INTERVAL] = next.captureIntervalMs
@@ -133,6 +137,7 @@ class SettingsRepository(private val context: Context) {
         private val KEY_BOTTOM_PCT = floatPreferencesKey("subtitle_bottom_pct")
         private val KEY_SHOW_EN = booleanPreferencesKey("show_english_original")
         private val KEY_OVERLAY_ENABLED = booleanPreferencesKey("enable_overlay_above_screen")
+        private val KEY_IN_PLACE_MODE = booleanPreferencesKey("in_place_replace_mode")
         private val KEY_QUEST_ENABLED = booleanPreferencesKey("enable_quest_box")
         private val KEY_LOCK_TOUCH = booleanPreferencesKey("lock_overlay_touch")
         private val KEY_CAPTURE_INTERVAL = intPreferencesKey("capture_interval_ms")

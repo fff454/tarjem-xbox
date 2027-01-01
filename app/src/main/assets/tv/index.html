@@ -29,16 +29,32 @@
       border-radius: 999px;
       font-size: 14px;
       transition: opacity 0.4s ease;
-      z-index: 20;
+      z-index: 30;
     }
     #status-bar.hidden { opacity: 0; pointer-events: none; }
-    .dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: #ef4444;
-    }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; }
     .dot.connected { background: #22c55e; box-shadow: 0 0 10px #22c55e; }
+
+    #in-place-layer {
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 12;
+    }
+    .translated-block {
+      position: fixed;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-weight: 700;
+      line-height: 1.2;
+      overflow: hidden;
+      direction: rtl;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+    }
 
     #quest-box {
       position: fixed;
@@ -51,16 +67,10 @@
       background: rgba(0, 0, 0, 0.72);
       font-size: 20px;
       line-height: 1.5;
-      text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
       display: none;
       z-index: 15;
     }
-    #quest-label {
-      font-size: 12px;
-      color: #38bdf8;
-      margin-bottom: 4px;
-      font-weight: 700;
-    }
+    #quest-label { font-size: 12px; color: #38bdf8; margin-bottom: 4px; font-weight: 700; }
 
     #subtitle-container {
       position: fixed;
@@ -73,25 +83,21 @@
       pointer-events: none;
       z-index: 10;
     }
-
     #subtitle-box {
       max-width: 90vw;
       padding: 14px 28px;
       border-radius: 16px;
       text-align: center;
       background: rgba(0, 0, 0, 0.72);
-      transition: opacity 0.18s ease, transform 0.18s ease;
+      transition: opacity 0.18s ease;
     }
     #subtitle-box.empty { opacity: 0; }
-
     #arabic-text {
       font-size: 38px;
       font-weight: 700;
       line-height: 1.55;
-      color: #ffffff;
       text-shadow: 0 2px 8px rgba(0, 0, 0, 0.95);
     }
-
     #english-text {
       margin-top: 6px;
       font-size: 18px;
@@ -111,6 +117,7 @@
       color: rgba(255, 255, 255, 0.65);
       font-size: 20px;
       transition: opacity 0.4s ease;
+      z-index: 5;
     }
     #hint.hidden { opacity: 0; pointer-events: none; }
     #hint button {
@@ -137,6 +144,8 @@
     <button onclick="document.documentElement.requestFullscreen && document.documentElement.requestFullscreen()">ملء الشاشة</button>
   </div>
 
+  <div id="in-place-layer"></div>
+
   <div id="quest-box">
     <div id="quest-label">المهمة / تلميح</div>
     <div id="quest-arabic"></div>
@@ -154,6 +163,7 @@
     const statusText = document.getElementById('status-text');
     const statusBar = document.getElementById('status-bar');
     const hint = document.getElementById('hint');
+    const inPlaceLayer = document.getElementById('in-place-layer');
     const subContainer = document.getElementById('subtitle-container');
     const subBox = document.getElementById('subtitle-box');
     const arText = document.getElementById('arabic-text');
@@ -163,36 +173,62 @@
 
     function hexToRgba(hex, alpha) {
       const clean = (hex || '#000000').replace('#', '');
-      const n = parseInt(clean.length === 3
-        ? clean.split('').map(c => c + c).join('')
-        : clean, 16);
-      const r = (n >> 16) & 255;
-      const g = (n >> 8) & 255;
-      const b = n & 255;
-      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+      const n = parseInt(clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean, 16);
+      return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+    }
+
+    function renderInPlaceBlocks(blocks, fontSizeSp) {
+      inPlaceLayer.innerHTML = '';
+      if (!Array.isArray(blocks) || blocks.length === 0) return;
+      blocks.forEach(b => {
+        const el = document.createElement('div');
+        el.className = 'translated-block';
+        el.style.left = (b.left * 100) + 'vw';
+        el.style.top = (b.top * 100) + 'vh';
+        el.style.width = Math.max(4, (b.right - b.left) * 100) + 'vw';
+        el.style.height = Math.max(3, (b.bottom - b.top) * 100) + 'vh';
+        el.style.background = hexToRgba(b.bgColorHex || '#000000', 0.94);
+        el.style.color = b.textColorHex || '#FFFFFF';
+        const pxHeight = (b.bottom - b.top) * window.innerHeight;
+        el.style.fontSize = Math.max(16, Math.min(48, Math.round(pxHeight * 0.62 || fontSizeSp * 1.4))) + 'px';
+        el.textContent = b.arabic || '';
+        inPlaceLayer.appendChild(el);
+      });
     }
 
     function applyPayload(p) {
       if (!p) return;
-      const fontScale = Math.max(18, Math.round((p.fontSizeSp || 22) * 1.65));
-      arText.style.fontSize = fontScale + 'px';
-      arText.style.color = p.textColorHex || '#FFFFFF';
-      subBox.style.background = hexToRgba(p.backgroundColorHex || '#000000', p.backgroundOpacity ?? 0.72);
-      subContainer.style.bottom = Math.round((p.subtitleBottomPercent ?? 0.08) * 100) + 'vh';
 
-      if (p.arabic && p.arabic.trim().length > 0) {
-        arText.textContent = p.arabic;
-        subBox.classList.remove('empty');
-        hint.classList.add('hidden');
-      } else if (p.type === 'clear') {
+      if (p.inPlaceReplaceMode && Array.isArray(p.blocks) && p.blocks.length > 0) {
+        renderInPlaceBlocks(p.blocks, p.fontSizeSp || 22);
         subBox.classList.add('empty');
+        hint.classList.add('hidden');
+      } else {
+        inPlaceLayer.innerHTML = '';
+        arText.style.fontSize = Math.max(18, Math.round((p.fontSizeSp || 22) * 1.65)) + 'px';
+        arText.style.color = p.textColorHex || '#FFFFFF';
+        subBox.style.background = hexToRgba(p.backgroundColorHex || '#000000', p.backgroundOpacity ?? 0.72);
+        subContainer.style.bottom = Math.round((p.subtitleBottomPercent ?? 0.08) * 100) + 'vh';
+
+        if (p.arabic && p.arabic.trim().length > 0) {
+          arText.textContent = p.arabic;
+          subBox.classList.remove('empty');
+          hint.classList.add('hidden');
+        } else if (p.type === 'clear') {
+          subBox.classList.add('empty');
+        }
+
+        if (p.showEnglishOriginal && p.english) {
+          enText.textContent = p.english;
+          enText.style.display = 'block';
+        } else {
+          enText.style.display = 'none';
+        }
       }
 
-      if (p.showEnglishOriginal && p.english) {
-        enText.textContent = p.english;
-        enText.style.display = 'block';
-      } else {
-        enText.style.display = 'none';
+      if (p.type === 'clear') {
+        inPlaceLayer.innerHTML = '';
+        subBox.classList.add('empty');
       }
 
       if (p.showQuestBox && p.questArabic && p.questArabic.trim().length > 0) {
@@ -208,32 +244,23 @@
     function connect() {
       const protocol = location.protocol === 'https:' ? 'wss://' : 'ws://';
       const ws = new WebSocket(protocol + location.host + '/ws');
-
       ws.onopen = () => {
         dot.classList.add('connected');
         statusText.textContent = 'متصل بالهاتف';
         clearTimeout(hideStatusTimer);
         hideStatusTimer = setTimeout(() => statusBar.classList.add('hidden'), 3500);
       };
-
       ws.onmessage = (event) => {
-        try {
-          applyPayload(JSON.parse(event.data));
-        } catch (e) {
-          console.error('Bad WS payload', e);
-        }
+        try { applyPayload(JSON.parse(event.data)); } catch (e) { console.error(e); }
       };
-
       ws.onclose = () => {
         dot.classList.remove('connected');
         statusText.textContent = 'انقطع الاتصال… جارٍ المحاولة';
         statusBar.classList.remove('hidden');
         setTimeout(connect, 2000);
       };
-
       ws.onerror = () => ws.close();
     }
-
     connect();
   </script>
 </body>

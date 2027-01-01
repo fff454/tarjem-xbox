@@ -142,6 +142,9 @@ fun SettingsScreen(vm: MainViewModel) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("طرق العرض والالتقاط", fontWeight = FontWeight.Bold, fontSize = 15.sp)
 
+                SettingToggle("استبدال النص في مكانه ومطابقة اللون (مثل قوقل)", s.inPlaceReplaceMode) {
+                    vm.updateSettings { st -> st.copy(inPlaceReplaceMode = it) }
+                }
                 SettingToggle("إظهار طبقة الترجمة فوق الشاشة", s.enableOverlayAboveScreen) {
                     vm.updateSettings { st -> st.copy(enableOverlayAboveScreen = it) }
                 }

@@ -2,10 +2,6 @@ package com.tarjem.xbox.data.xbox
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.ImageFormat
-import android.graphics.Rect
-import android.graphics.YuvImage
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -36,13 +32,20 @@ import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoFrame
 import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
-import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Manages the live Xbox Remote Play WebRTC peer connection and taps decoded video frames
- * directly in memory for on-device OCR — no screen-recording permission needed!
+ * Manages the live Xbox Remote Play WebRTC peer connection:
+ *  - Performs the Xbox `control` & `message` DataChannel handshake so the console
+ *    recognizes Remote Play as active and doesn't drop the session.
+ *  - Sends non-blocking keepalives every 20 seconds.
+ *  - Converts I420 frames to Bitmap off the WebRTC decoder thread (fast direct YUV→RGB,
+ *    no JPEG compress/decode bottleneck, zero lag/freeze!).
  */
 class XboxWebRtcManager(
     context: Context,
@@ -50,6 +53,7 @@ class XboxWebRtcManager(
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val frameScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
 
     val eglBase: EglBase = EglBase.create()
     private val peerConnectionFactory: PeerConnectionFactory
@@ -60,11 +64,16 @@ class XboxWebRtcManager(
     private var activeSessionId: String? = null
     private var keepAliveJob: Job? = null
 
+    private var controlChannel: DataChannel? = null
+    private var messageChannel: DataChannel? = null
+    private var inputChannel: DataChannel? = null
+
     private val localIceCandidates = CopyOnWriteArrayList<RemoteIceCandidatePayload>()
     private val lastFrameCapturedAtMs = AtomicLong(0L)
+    private val isConvertingFrame = AtomicBoolean(false)
 
     @Volatile
-    var captureIntervalMs: Long = 650L // ~1.5 FPS default for fast, battery-friendly OCR
+    var captureIntervalMs: Long = 750L
 
     @Volatile
     var onFrameBitmap: ((Bitmap) -> Unit)? = null
@@ -72,15 +81,35 @@ class XboxWebRtcManager(
     private val _connectionState = MutableStateFlow<StreamConnectionState>(StreamConnectionState.Idle)
     val connectionState: StateFlow<StreamConnectionState> = _connectionState.asStateFlow()
 
+    /**
+     * Ultra-lightweight VideoSink: never blocks the WebRTC decoder thread.
+     * Drops frames whenever conversion/OCR is already running.
+     */
     private val frameTapSink = VideoSink { frame: VideoFrame ->
         val callback = onFrameBitmap ?: return@VideoSink
         val now = System.currentTimeMillis()
         val prev = lastFrameCapturedAtMs.get()
         if (now - prev < captureIntervalMs) return@VideoSink
-        if (!lastFrameCapturedAtMs.compareAndSet(prev, now)) return@VideoSink
+        if (!isConvertingFrame.compareAndSet(false, true)) return@VideoSink
+        if (!lastFrameCapturedAtMs.compareAndSet(prev, now)) {
+            isConvertingFrame.set(false)
+            return@VideoSink
+        }
 
-        val bitmap = videoFrameToBitmap(frame) ?: return@VideoSink
-        callback(bitmap)
+        frame.retain()
+        frameScope.launch {
+            try {
+                val bitmap = i420ToScaledBitmap(frame, targetMaxWidth = 960)
+                if (bitmap != null) {
+                    callback(bitmap)
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Frame convert error", t)
+            } finally {
+                frame.release()
+                isConvertingFrame.set(false)
+            }
+        }
     }
 
     init {
@@ -120,7 +149,7 @@ class XboxWebRtcManager(
         val pc = createPeerConnection(console.deviceName, session.sessionId)
         peerConnection = pc
 
-        // Mandatory receive-only video & audio transceivers + Xbox channels
+        // Receive-only video & audio transceivers
         pc.addTransceiver(
             MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
@@ -130,11 +159,24 @@ class XboxWebRtcManager(
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
         )
 
-        val orderedInit = DataChannel.Init().apply { ordered = true; protocol = "1.0" }
-        pc.createDataChannel("control", orderedInit)
-        pc.createDataChannel("message", orderedInit)
-        pc.createDataChannel("input", DataChannel.Init().apply { ordered = true; protocol = "messageV1" })
-        pc.createDataChannel("chat", DataChannel.Init().apply { ordered = true; protocol = "chatV1" })
+        // Official Xbox streaming data channels + observers for active session handshake
+        val control = pc.createDataChannel("control", DataChannel.Init().apply {
+            ordered = true; protocol = "controlV1"
+        })
+        val message = pc.createDataChannel("message", DataChannel.Init().apply {
+            ordered = true; protocol = "messageV1"
+        })
+        val input = pc.createDataChannel("input", DataChannel.Init().apply {
+            ordered = true; protocol = "1.0"
+        })
+        pc.createDataChannel("chat", DataChannel.Init().apply {
+            ordered = true; protocol = "chatV1"
+        })
+
+        controlChannel = control
+        messageChannel = message
+        inputChannel = input
+        registerChannelObservers(control, message)
 
         val offer = createLocalOffer(pc)
         setLocalDescription(pc, offer)
@@ -143,7 +185,7 @@ class XboxWebRtcManager(
         val remoteAnswerSdp = xHomeClient.sendSdpOffer(session.sessionId, offer.description).getOrThrow()
         setRemoteDescription(pc, SessionDescription(SessionDescription.Type.ANSWER, remoteAnswerSdp))
 
-        // Wait briefly for initial ICE candidate gathering, then relay via HTTP
+        // Gather initial ICE candidates and relay via HTTP
         delay(1_200L)
         val remoteCandidates = xHomeClient.exchangeIceCandidates(
             session.sessionId,
@@ -154,12 +196,60 @@ class XboxWebRtcManager(
             pc.addIceCandidate(IceCandidate(cand.sdpMid, cand.sdpMLineIndex ?: 0, cand.candidate))
         }
 
+        // Send immediate keepalive and repeat every 20 seconds
+        xHomeClient.sendKeepAlive(session.sessionId)
         startKeepAliveLoop(session.sessionId)
         _connectionState.value = StreamConnectionState.Connected(console.deviceName, session.sessionId)
     }.onFailure { err ->
         Log.e(TAG, "xHome connection failed", err)
         _connectionState.value = StreamConnectionState.Error(err.message ?: "تعذّر الاتصال بجهاز Xbox")
         disconnect(resetState = false)
+    }
+
+    /**
+     * Sends the minimal `control` authorizationRequest and `message` handshake packets
+     * so Xbox marks the Remote Play stream as an active session instead of timing out.
+     */
+    private fun registerChannelObservers(control: DataChannel, message: DataChannel) {
+        control.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(prev: Long) = Unit
+            override fun onStateChange() {
+                if (control.state() == DataChannel.State.OPEN) {
+                    val authReq = """{"message":"authorizationRequest","accessKey":"4f199c8e-5234-4f0c-9514-319f8961f478"}"""
+                    sendJsonText(control, authReq)
+                    val keyframeReq = """{"message":"videoKeyframeRequested","ifrRequested":true}"""
+                    sendJsonText(control, keyframeReq)
+                }
+            }
+            override fun onMessage(buffer: DataChannel.Buffer) = Unit
+        })
+
+        message.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(prev: Long) = Unit
+            override fun onStateChange() {
+                if (message.state() == DataChannel.State.OPEN) {
+                    val cv = UUID.randomUUID().toString()
+                    val handshake = """{"type":"Handshake","version":"messageV1","id":"${UUID.randomUUID()}","cv":"$cv"}"""
+                    sendJsonText(message, handshake)
+                }
+            }
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                val data = ByteArray(buffer.data.remaining())
+                buffer.data.get(data)
+                val text = String(data, StandardCharsets.UTF_8)
+                // Respond to Xbox TransactionStart / HandshakeAck if needed
+                if (text.contains("\"HandshakeAck\"")) {
+                    Log.i(TAG, "Xbox message channel HandshakeAck received")
+                }
+            }
+        })
+    }
+
+    private fun sendJsonText(channel: DataChannel, text: String) {
+        runCatching {
+            val bytes = text.toByteArray(StandardCharsets.UTF_8)
+            channel.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), false))
+        }
     }
 
     fun disconnect(resetState: Boolean = true) {
@@ -169,6 +259,13 @@ class XboxWebRtcManager(
         remoteVideoTrack?.removeSink(frameTapSink)
         previewRenderer?.let { remoteVideoTrack?.removeSink(it) }
         remoteVideoTrack = null
+
+        runCatching { controlChannel?.close() }
+        runCatching { messageChannel?.close() }
+        runCatching { inputChannel?.close() }
+        controlChannel = null
+        messageChannel = null
+        inputChannel = null
 
         peerConnection?.close()
         peerConnection?.dispose()
@@ -190,7 +287,7 @@ class XboxWebRtcManager(
         keepAliveJob?.cancel()
         keepAliveJob = scope.launch {
             while (isActive) {
-                delay(30_000L)
+                delay(20_000L)
                 xHomeClient.sendKeepAlive(sessionId)
             }
         }
@@ -288,14 +385,17 @@ class XboxWebRtcManager(
     }
 
     /**
-     * Converts a WebRTC VideoFrame (I420) to an Android ARGB Bitmap cleanly on device.
+     * Direct downscaled I420 → ARGB_8888 conversion on CPU without JPEG encode/decode.
+     * Orders of magnitude faster than YuvImage + BitmapFactory and never stalls playback!
      */
-    private fun videoFrameToBitmap(frame: VideoFrame): Bitmap? {
+    private fun i420ToScaledBitmap(frame: VideoFrame, targetMaxWidth: Int): Bitmap? {
         val i420 = frame.buffer.toI420() ?: return null
         return try {
-            val width = i420.width
-            val height = i420.height
-            val nv21 = ByteArray(width * height * 3 / 2)
+            val srcW = i420.width
+            val srcH = i420.height
+            val step = if (srcW > targetMaxWidth) (srcW / targetMaxWidth).coerceAtLeast(2) else 1
+            val outW = (srcW / step).coerceAtLeast(1)
+            val outH = (srcH / step).coerceAtLeast(1)
 
             val yBuf = i420.dataY
             val uBuf = i420.dataU
@@ -304,29 +404,32 @@ class XboxWebRtcManager(
             val uStride = i420.strideU
             val vStride = i420.strideV
 
-            var pos = 0
-            for (row in 0 until height) {
-                yBuf.position(row * yStride)
-                yBuf.get(nv21, pos, width)
-                pos += width
-            }
-            val uvHeight = height / 2
-            val uvWidth = width / 2
-            for (row in 0 until uvHeight) {
-                for (col in 0 until uvWidth) {
-                    nv21[pos++] = vBuf.get(row * vStride + col)
-                    nv21[pos++] = uBuf.get(row * uStride + col)
+            val pixels = IntArray(outW * outH)
+            var idx = 0
+            for (y in 0 until outH) {
+                val sy = y * step
+                val yRow = sy * yStride
+                val uvRowU = (sy shr 1) * uStride
+                val uvRowV = (sy shr 1) * vStride
+                for (x in 0 until outW) {
+                    val sx = x * step
+                    val yVal = (yBuf.get(yRow + sx).toInt() and 0xFF) - 16
+                    val uvX = sx shr 1
+                    val uVal = (uBuf.get(uvRowU + uvX).toInt() and 0xFF) - 128
+                    val vVal = (vBuf.get(uvRowV + uvX).toInt() and 0xFF) - 128
+
+                    val c = if (yVal < 0) 0 else yVal
+                    val r = (1192 * c + 1634 * vVal) shr 10
+                    val g = (1192 * c - 833 * vVal - 400 * uVal) shr 10
+                    val b = (1192 * c + 2066 * uVal) shr 10
+
+                    pixels[idx++] = (0xFF shl 24) or
+                        (r.coerceIn(0, 255) shl 16) or
+                        (g.coerceIn(0, 255) shl 8) or
+                        b.coerceIn(0, 255)
                 }
             }
-
-            val yuv = YuvImage(nv21, ImageFormat.NV21, width, height, null)
-            val out = ByteArrayOutputStream()
-            yuv.compressToJpeg(Rect(0, 0, width, height), 80, out)
-            val bytes = out.toByteArray()
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        } catch (t: Throwable) {
-            Log.w(TAG, "Frame conversion failed", t)
-            null
+            Bitmap.createBitmap(pixels, outW, outH, Bitmap.Config.ARGB_8888)
         } finally {
             i420.release()
         }

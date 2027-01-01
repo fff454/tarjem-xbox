@@ -102,6 +102,39 @@ fun StreamPreviewScreen(vm: MainViewModel) {
                 }
             )
 
+            // In-place Arabic replacement blocks (matched to original English position & colors!)
+            if (settings.inPlaceReplaceMode && livePayload.blocks.isNotEmpty()) {
+                livePayload.blocks.forEach { blk ->
+                    val bLeft = (blk.left * widthPx).roundToInt()
+                    val bTop = (blk.top * heightPx).roundToInt()
+                    val bW = with(density) { ((blk.right - blk.left).coerceAtLeast(0.06f) * widthPx).toDp() }
+                    val bH = with(density) { ((blk.bottom - blk.top).coerceAtLeast(0.04f) * heightPx).toDp() }
+                    val bgColor = runCatching {
+                        Color(android.graphics.Color.parseColor(blk.bgColorHex))
+                    }.getOrDefault(Color.Black).copy(alpha = 0.92f)
+                    val fgColor = runCatching {
+                        Color(android.graphics.Color.parseColor(blk.textColorHex))
+                    }.getOrDefault(Color.White)
+
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(bLeft, bTop) }
+                            .size(width = bW, height = bH)
+                            .background(bgColor, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 3.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = blk.arabic,
+                            color = fgColor,
+                            fontSize = (settings.fontSizeSp * 0.5f).coerceIn(9f, 16f).sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2
+                        )
+                    }
+                }
+            }
+
             // Subtitle OCR region box (draggable)
             val subLeft = (sub.left * widthPx).roundToInt()
             val subTop = (sub.top * heightPx).roundToInt()

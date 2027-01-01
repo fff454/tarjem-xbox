@@ -19,12 +19,26 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 @Serializable
+data class TranslatedBlockPayload(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val english: String,
+    val arabic: String,
+    val textColorHex: String = "#FFFFFF",
+    val bgColorHex: String = "#000000"
+)
+
+@Serializable
 data class LiveTranslationPayload(
     val type: String = "subtitle", // "subtitle" | "quest" | "style" | "clear"
     val english: String = "",
     val arabic: String = "",
     val questEnglish: String = "",
     val questArabic: String = "",
+    val blocks: List<TranslatedBlockPayload> = emptyList(),
+    val inPlaceReplaceMode: Boolean = true,
     val timestampMs: Long = System.currentTimeMillis(),
     val fontSizeSp: Float = 22f,
     val textColorHex: String = "#FFFFFF",
@@ -37,15 +51,12 @@ data class LiveTranslationPayload(
 
 data class HistoryEntry(
     val id: Long,
-    val channel: String, // "حوار" or "مهمة"
+    val channel: String,
     val english: String,
     val arabic: String,
     val timestampMs: Long
 )
 
-/**
- * Simple manual DI container shared across MainActivity and TranslationSessionService.
- */
 class AppContainer(context: Context) {
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -64,7 +75,6 @@ class AppContainer(context: Context) {
     val settingsRepository = SettingsRepository(context)
     val localTvServer = LocalTvServer(context)
 
-    // Live shared state observed by UI, floating overlay, and TV WebSocket clients
     private val _livePayload = MutableStateFlow(LiveTranslationPayload())
     val livePayload: StateFlow<LiveTranslationPayload> = _livePayload.asStateFlow()
 
@@ -94,7 +104,8 @@ class AppContainer(context: Context) {
                 backgroundOpacity = settings.backgroundOpacity,
                 subtitleBottomPercent = settings.subtitleBottomPercent,
                 showEnglishOriginal = settings.showEnglishOriginal,
-                showQuestBox = settings.enableQuestBox
+                showQuestBox = settings.enableQuestBox,
+                inPlaceReplaceMode = settings.inPlaceReplaceMode
             )
         }
     }
